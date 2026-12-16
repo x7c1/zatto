@@ -217,11 +217,7 @@ export function removalOf(groups: readonly DrawnGroupIds[], id: number): Removal
  *     of the drawn groups (the mirror drops a window whose rect is empty).
  */
 export type NotDrawnReason =
-  | 'unsupported-type'
-  | 'minimized'
-  | 'other-workspace'
-  | 'parent-not-drawn'
-  | 'dropped';
+  'unsupported-type' | 'minimized' | 'other-workspace' | 'parent-not-drawn' | 'dropped';
 
 /** What became of one window: drawn as a root, attached to one, or not drawn. */
 export type AttachmentOutcome =
