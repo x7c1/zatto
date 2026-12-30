@@ -21,12 +21,24 @@ jobs:
       packages: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
+      # Checks against GitHub that each commit in actions.lock is the one its
+      # tag points to. Pull requests that only bump actions can merge without
+      # human review, so this has to run in the required check.
+      - name: Verify the actions lockfile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Use the same version to regenerate the lockfile. Pick an immutable
+          # release, so that the tag cannot be moved later.
+          gh extension install github/gh-actions-lock --pin v0.5.1
+          gh actions-lock --verify --fail-on-warning
+
       - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: '24.x'
           cache: 'npm'
