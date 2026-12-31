@@ -13,7 +13,10 @@
  * bar and the dock (see `depth-layout.ts` for the geometry and tuning).
  * Closing eases everything back onto the windows' rects, so the real
  * windows can reappear under clones that cover them exactly.
- * Clicking a clone activates its window.
+ * Clicking a clone activates its window. A clone spans the buffer rect, whose
+ * invisible shadow margin can be wider than the edge of a window peeking out
+ * from behind it, so the press is matched against the visible frames
+ * ({@link GnomeWindowMirror.pressedAt}), not taken from the clone it lands on.
  *
  * Monitors: every monitor has a depth view of its own, on its own
  * {@link OverlaySurface}. A window belongs to the monitor it overlaps most
@@ -111,6 +114,7 @@ import {
   focusWithin,
   type Point,
   sameMembers,
+  windowPressed,
   windowsUnder,
 } from './depth-cycle.js';
 import {
@@ -147,6 +151,8 @@ interface MountedTransient {
   readonly clone: Clutter.Clone;
   readonly win: Meta.Window;
   readonly desc: WindowDescription;
+  /** Frame rect at mount time, relative to the work area its parent is drawn in. */
+  readonly frame: Rect;
   readonly clickHandlerId: number;
 }
 
@@ -330,6 +336,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
               win: all[t].win,
               desc: all[t].desc,
               rect: bufferRectOf(all[t].win, surface),
+              frame: frameRectOf(all[t].win, surface),
             }))
             .filter(({ rect }) => isNonEmpty(rect)),
         };
@@ -415,6 +422,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
             clone: transientClone,
             win: transient.win,
             desc: transient.desc,
+            frame: transient.frame,
             clickHandlerId: transientHandlerId,
           };
         });
@@ -708,15 +716,17 @@ export class GnomeWindowMirror implements WindowMirrorPort {
 
   /** The indices of the clones drawn under `point` (stage coordinates), bottom to top. */
   private groupAt(point: Point): number[] {
+    const view = this.viewAt(point);
+    return view === null ? [] : this.windowsIn(view, toWorkArea(point, view.surface));
+  }
+
+  /** The depth view of the monitor `point` (stage coordinates) lies on. */
+  private viewAt(point: Point): MountedView | null {
     const found = monitorOfPoint(
       point,
       this.views.map(({ surface }) => surface.monitor)
     );
-    if (found === null) {
-      return [];
-    }
-    const view = this.views[found];
-    return this.windowsIn(view, toWorkArea(point, view.surface));
+    return found === null ? null : this.views[found];
   }
 
   /**
@@ -934,18 +944,40 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   }
 
   /**
-   * Connect a press on `target`, a clone in a group, to activating the
-   * group `mounted()` returns; the group is looked up when the press
-   * arrives.
+   * Connect a press on `target`, a clone in a group, to activating the window
+   * seen at that point ({@link pressedAt}). Where only a shadow is, that is
+   * the group `mounted()` returns, looked up when the press arrives: the one
+   * the shadow belongs to.
    */
   private connectClick(target: Clutter.Clone, mounted: () => MountedClone | null): number {
-    return target.connect('button-press-event', () => {
-      const picked = mounted();
+    return target.connect('button-press-event', (_actor, event: Clutter.Event) => {
+      const [x, y] = event.get_coords();
+      const picked = this.pressedAt({ x, y }) ?? mounted();
       if (picked !== null) {
         this.activateMounted(picked);
       }
       return Clutter.EVENT_STOP;
     });
+  }
+
+  /** The clone whose window, or one of its transients, is seen frontmost at `point` (stage coordinates). */
+  private pressedAt(point: Point): MountedClone | null {
+    const view = this.viewAt(point);
+    if (view === null) {
+      return null;
+    }
+    const members = this.membersOf(view);
+    const focused = this.focused === null ? -1 : members.indexOf(this.focused);
+    const position = windowPressed(
+      toWorkArea(point, view.surface),
+      members.map((index) => {
+        const { frame, transients } = this.clones[index];
+        return [frame, ...transients.map((t) => t.frame)];
+      }),
+      view.layout,
+      focused === -1 ? null : focused
+    );
+    return position === null ? null : this.clones[members[position]];
   }
 
   /** The windows drawn under the last pointer position: none on the strip, or before any. */
@@ -1217,6 +1249,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
       clone,
       win,
       desc,
+      frame: frameRectOf(win, mounted.view.surface),
       clickHandlerId: this.connectClick(clone, () => mounted),
     });
     this.watchGone(win, desc.id);

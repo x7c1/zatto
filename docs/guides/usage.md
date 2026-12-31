@@ -57,7 +57,8 @@ its parent's monitor.
 
 ## Picking a window
 
-- **Click** a clone to raise its window.
+- **Click** a clone to raise its window. The edge of a window peeking out
+  from behind others will do.
 - **Cycle** with the scroll wheel, or Tab and Shift+Tab. The focus moves
   through the windows that overlap under the cursor, one window per notch.
   The focused window turns less translucent and comes to the front of the
