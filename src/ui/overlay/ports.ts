@@ -91,8 +91,8 @@ export interface OverlayActorPort {
 
 /**
  * One scroll step over the overlay, in stage coordinates. A wheel notch is
- * one step; a smooth (touchpad) scroll yields one step per whole unit of
- * vertical delta.
+ * one step; a touchpad swipe yields one step at once and further ones as it
+ * goes on, at a bounded pace.
  */
 export interface ScrollStep {
   /** Pointer x in stage coordinates. */

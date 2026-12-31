@@ -61,6 +61,8 @@ its parent's monitor.
   from behind others will do.
 - **Cycle** with the scroll wheel, or Tab and Shift+Tab. The focus moves
   through the windows that overlap under the cursor, one window per notch.
+  On a touchpad, swipe with two fingers: a short swipe moves one window, and
+  keeping the swipe going moves on through the others.
   The focused window turns less translucent and comes to the front of the
   picture while nothing moves. A click or Enter raises it.
 
