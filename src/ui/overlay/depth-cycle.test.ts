@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cycleFocus, drawnFrame, focusWithin, windowsUnder } from './depth-cycle.js';
+import { cycleFocus, drawnFrame, focusWithin, windowPressed, windowsUnder } from './depth-cycle.js';
 import type { DepthViewLayout, Rect } from './depth-layout.js';
 
 function frame(x: number, y: number, width: number, height: number): Rect {
@@ -65,6 +65,38 @@ describe('windowsUnder', () => {
     expect(windowsUnder({ x: 0, y: 0 }, frames, layout)).toEqual([0]);
     expect(windowsUnder({ x: 100, y: 50 }, frames, layout)).toEqual([]);
     expect(windowsUnder({ x: 50, y: 100 }, frames, layout)).toEqual([]);
+  });
+});
+
+describe('windowPressed', () => {
+  // Two windows at the same place, the deeper one drawn 20 px up and left.
+  const same = frame(300, 300, 400, 300);
+  const layout = layoutOf([
+    [-20, -20],
+    [0, 0],
+  ]);
+
+  it('picks the deeper window on the edge that peeks out', () => {
+    expect(windowPressed({ x: 400, y: 285 }, [[same], [same]], layout, null)).toBe(0);
+  });
+
+  it('picks the frontmost window where they overlap', () => {
+    expect(windowPressed({ x: 400, y: 400 }, [[same], [same]], layout, null)).toBe(1);
+  });
+
+  it('picks the focused window, drawn on top, but only where it is seen', () => {
+    expect(windowPressed({ x: 400, y: 400 }, [[same], [same]], layout, 0)).toBe(0);
+    expect(windowPressed({ x: 690, y: 590 }, [[same], [same]], layout, 0)).toBe(1);
+  });
+
+  it('counts a dialog reaching past its window as that window', () => {
+    const dialog = frame(500, 200, 100, 200);
+
+    expect(windowPressed({ x: 550, y: 250 }, [[same], [same, dialog]], layout, null)).toBe(1);
+  });
+
+  it('picks nothing where no frame is', () => {
+    expect(windowPressed({ x: 10, y: 10 }, [[same], [same]], layout, null)).toBeNull();
   });
 });
 

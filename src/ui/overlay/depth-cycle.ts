@@ -45,19 +45,42 @@ export function windowsUnder(
   frames: readonly Rect[],
   layout: DepthViewLayout
 ): number[] {
-  const hits: number[] = [];
-  frames.forEach((frame, i) => {
-    const drawn = drawnFrame(frame, i, layout);
-    if (
-      point.x >= drawn.x &&
-      point.x < drawn.x + drawn.width &&
-      point.y >= drawn.y &&
-      point.y < drawn.y + drawn.height
-    ) {
-      hits.push(i);
-    }
-  });
-  return hits;
+  return frames.flatMap((frame, i) => (contains(drawnFrame(frame, i, layout), point) ? [i] : []));
+}
+
+/**
+ * The window a press at `point` picks: the frontmost one seen there, or
+ * `null` when none is.
+ *
+ * `windows` holds, for each entry of `layout` (bottom to top), the frame
+ * rects drawn as that window: its own and those of the dialogs drawn with it,
+ * which may reach past it. `focused` is the entry drawn on top of all the
+ * others, or `null`. Points are tested as in {@link windowsUnder}, so a
+ * front window's shadow does not take a press from the edge of the window
+ * behind that peeks out under it.
+ */
+export function windowPressed(
+  point: Point,
+  windows: readonly (readonly Rect[])[],
+  layout: DepthViewLayout,
+  focused: number | null
+): number | null {
+  const hits = windows.flatMap((frames, i) =>
+    frames.some((frame) => contains(drawnFrame(frame, i, layout), point)) ? [i] : []
+  );
+  if (focused !== null && hits.includes(focused)) {
+    return focused;
+  }
+  return hits.at(-1) ?? null;
+}
+
+function contains(rect: Rect, point: Point): boolean {
+  return (
+    point.x >= rect.x &&
+    point.x < rect.x + rect.width &&
+    point.y >= rect.y &&
+    point.y < rect.y + rect.height
+  );
 }
 
 /**
