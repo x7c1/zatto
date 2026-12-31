@@ -774,6 +774,20 @@ describe('OverlayController', () => {
       env.advance(150); // clear the debounce window
       return env;
     }
+
+    it('keeps the clones drawn until the real windows are back', () => {
+      const { actor, modalGrab, windowMirror, realWindows } = setupOpen();
+      const hiddenAtClear: boolean[] = [];
+      actor.onClear = () => hiddenAtClear.push(realWindows.snapshot().hidden);
+
+      modalGrab.fireEsc();
+      expect(actor.isVisible()).toBe(false);
+      expect(actor.drawn).toBe(true);
+
+      windowMirror.finishUnmount();
+      expect(actor.drawn).toBe(false);
+      expect(hiddenAtClear).toEqual([false]);
+    });
     type OpenEnv = ReturnType<typeof setupOpen>;
 
     const closePaths = [
@@ -1008,6 +1022,7 @@ describe('OverlayController', () => {
 
           expect(controller.snapshot().overlay.state).toBe('closed');
           expect(actor.isVisible()).toBe(false);
+          expect(actor.drawn).toBe(false);
           expect(modalGrab.isHeld()).toBe(false);
           expect(modalGrab.releaseCount).toBe(grabAcquired ? 1 : 0);
           expect(windowMirror.unmountCalls).toEqual(mountStarted ? [{ immediate: true }] : []);

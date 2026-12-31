@@ -73,8 +73,16 @@ export interface OverlayActorPort {
   mount(): void;
   /** Make the mounted actor visible. No-op if not mounted. */
   show(): void;
-  /** Hide the actor. No-op if not mounted. */
+  /**
+   * Start hiding the actor. What it hosts stays drawn until {@link clear}, so
+   * the clones can ease back. No-op if not mounted.
+   */
   hide(): void;
+  /**
+   * The clones are gone and the real windows are back: after {@link hide}, the
+   * actor may leave the screen as soon as its shade has faded.
+   */
+  clear(): void;
   /** Whether the overlay is meant to be visible (set by `show()`, cleared by `hide()`). */
   isVisible(): boolean;
   /** Unmount and free resources. Must be idempotent. */

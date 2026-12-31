@@ -74,6 +74,10 @@ export class OverlayActor implements OverlayActorPort {
   /** One per monitor, in `Main.layoutManager.monitors` order. */
   private surfaces: Surface[] = [];
   private visible = false;
+  /** Shades still fading out after {@link hide}. */
+  private fading = 0;
+  /** Whether {@link clear} has run since the last {@link show}. */
+  private cleared = true;
 
   /** Mount the root to the Shell chrome (hidden until `show()` is called). */
   mount(): void {
@@ -160,10 +164,12 @@ export class OverlayActor implements OverlayActorPort {
       return;
     }
     this.syncSurfaces();
+    this.fading = 0;
+    this.cleared = false;
     root.show();
     for (const { dimmer, shade } of this.surfaces) {
-      // Cancel a fade-out in flight so its completion does not hide the
-      // root we are showing again; the fade-in starts from where it was.
+      // Cancel a fade-out in flight so its completion does not count
+      // towards hiding the root we are showing again; the fade-in starts from where it was.
       shade.remove_all_transitions();
       dimmer.reactive = true;
       if (shouldAnimate()) {
@@ -181,7 +187,8 @@ export class OverlayActor implements OverlayActorPort {
       return;
     }
     this.visible = false;
-    const animate = shouldAnimate() && this.surfaces.length > 0;
+    const animate = shouldAnimate();
+    this.fading = animate ? this.surfaces.length : 0;
     for (const { dimmer, shade } of this.surfaces) {
       shade.remove_all_transitions();
       // The dimmer stays on stage while the shade fades and the clones
@@ -192,16 +199,35 @@ export class OverlayActor implements OverlayActorPort {
           opacity: 0,
           duration: DEPTH_VIEW_TUNING.transitionMs,
           mode: EASE_MODE,
-          // Only on a finished fade: a `show()` cancelling it keeps the
-          // root. Every shade fades in step, so the first to land will do.
-          onComplete: () => root.hide(),
+          // Only on a finished fade: a `show()` cancelling it starts over.
+          onComplete: () => {
+            this.fading--;
+            this.hideRootWhenDone();
+          },
         });
       } else {
         shade.opacity = 0;
       }
     }
-    if (!animate) {
-      root.hide();
+    this.hideRootWhenDone();
+  }
+
+  clear(): void {
+    this.cleared = true;
+    this.hideRootWhenDone();
+  }
+
+  /**
+   * Hide the root once nothing on it is needed: every shade has faded and the
+   * clones are gone. Neither implies the other, nor does one monitor's shade
+   * imply the next one's: each monitor eases on its own frame clock, so with
+   * different refresh rates they land in different frames. Hiding the root
+   * under clones still easing would show the bare wallpaper until the real
+   * windows return.
+   */
+  private hideRootWhenDone(): void {
+    if (!this.visible && this.cleared && this.fading === 0) {
+      this.root?.hide();
     }
   }
 
@@ -233,6 +259,8 @@ export class OverlayActor implements OverlayActorPort {
     for (const { shade } of this.surfaces) {
       shade.remove_all_transitions();
     }
+    this.fading = 0;
+    this.cleared = true;
     // Destroyed with the root; do not hand out dangling widgets.
     this.surfaces = [];
     this.layers = null;

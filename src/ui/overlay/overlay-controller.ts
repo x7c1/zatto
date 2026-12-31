@@ -299,6 +299,7 @@ export class OverlayController {
         this.windowMirror.unmount({ immediate: true });
       }
       this.actor.hide();
+      this.actor.clear();
       this.fsm.abortOpen();
       throw err;
     }
@@ -333,6 +334,7 @@ export class OverlayController {
     this.windowMirror.unmount({
       onDone: () => {
         this.realWindows.show();
+        this.actor.clear();
         this.fsm.commitClosed();
       },
     });
