@@ -7,8 +7,8 @@
  * and a preferences button at the right end of that band.
  *
  * Owned by `GnomeWindowMirror`, which decides when to show, highlight and
- * hide it. The strip is parented to the overlay's chrome container (see
- * `OverlayActor.getChromeContainer`), above the large clones and outside
+ * hide it, and on which monitor: the strip is parented to the chrome
+ * container (see `OverlaySurface`) it is given on each show, above the large clones and outside
  * their container transform. Geometry comes from `cycle-strip-layout.ts`.
  *
  * Each thumbnail is a reactive `Clutter.Clone` of the whole window actor,
@@ -70,12 +70,6 @@ export class CycleStrip {
 
   constructor(
     /**
-     * Returns the container to parent the strip to, the overlay's chrome
-     * container. A getter, so the strip never holds a container across the
-     * overlay's teardown.
-     */
-    private readonly getContainer: () => St.Widget | null,
-    /**
      * Run when the preferences button is pressed: closes the depth view
      * and opens the preferences window.
      */
@@ -116,17 +110,22 @@ export class CycleStrip {
   }
 
   /**
-   * Replace whatever is shown with thumbnails of `members` (front to back),
-   * framing the one at position `highlighted`, and fade the strip in. A
+   * Replace whatever is shown with thumbnails of `members` (front to back)
+   * along the bottom of `container`, framing the one at position `highlighted`, and fade the strip in. A
    * strip that replaces one already shown starts at that one's opacity, so
    * moving to another overlap swaps the thumbnails without the strip
-   * blinking out and back.
+   * blinking out and back; one shown in another container (on another
+   * monitor) fades out there while this one fades in here.
    */
-  show(members: readonly CycleStripMember[], highlighted: number): void {
-    const startOpacity = this.shown?.root.opacity ?? 0;
-    this.destroy();
-    const container = this.getContainer();
-    if (container === null || members.length === 0) {
+  show(container: St.Widget, members: readonly CycleStripMember[], highlighted: number): void {
+    let startOpacity = 0;
+    if (this.shown !== null && this.shown.root.get_parent() !== container) {
+      this.hide();
+    } else {
+      startOpacity = this.shown?.root.opacity ?? 0;
+      this.destroy();
+    }
+    if (members.length === 0) {
       return;
     }
 

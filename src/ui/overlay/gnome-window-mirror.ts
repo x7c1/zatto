@@ -3,7 +3,7 @@
  *
  * Enumerates every eligible top-level window and mirrors each one into
  * the overlay as a reactive clone. Each clone starts exactly on its
- * window actor's on-screen rect (the buffer rect, relative to the primary
+ * window actor's on-screen rect (the buffer rect, relative to its
  * monitor's work area), fully opaque, so it covers the real window the
  * controller hides right after mounting. It then eases into the depth
  * view: the stacking order is rendered as depth under a parallel oblique
@@ -14,6 +14,14 @@
  * Closing eases everything back onto the windows' rects, so the real
  * windows can reappear under clones that cover them exactly.
  * Clicking a clone activates its window.
+ *
+ * Monitors: every monitor has a depth view of its own, on its own
+ * {@link OverlaySurface}. A window belongs to the monitor it overlaps most
+ * (`monitor-of.ts`), and depth, fit and centring are worked out among that
+ * monitor's windows only, so no window leaves its monitor. The clones are
+ * kept in one list all the same, in the real stacking order across monitors:
+ * there is one focus, one strip and one close button, wherever the pointer
+ * is. Rects are relative to the work area of the clone's own monitor.
  *
  * Transient windows: a window's dialogs, modal dialogs and utility windows
  * (see `transient-attachment.ts` for which windows are attached to which
@@ -85,10 +93,8 @@
 
 import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
-import type St from 'gi://St';
 import type { ActorEaseParams } from '../../libs/shell/actor-ease.js';
 import { shouldAnimate } from '../../libs/shell/animations.js';
-import { primaryWorkArea } from '../../libs/shell/work-area.js';
 import type { CycleStrip, CycleStripMember } from './cycle-strip.js';
 import {
   type ButtonPointer,
@@ -113,6 +119,8 @@ import {
   type DepthViewLayout,
   type Rect,
 } from './depth-layout.js';
+import { monitorOfFrame, monitorOfPoint } from './monitor-of.js';
+import type { OverlaySurface } from './overlay-actor.js';
 import type {
   ConsideredWindow,
   TimeoutPort,
@@ -142,6 +150,18 @@ interface MountedTransient {
   readonly clickHandlerId: number;
 }
 
+/** One monitor's depth view while mounted. */
+interface MountedView {
+  readonly monitorIndex: number;
+  readonly surface: OverlaySurface;
+  /**
+   * The layout computed at mount, for this view's clones in mount
+   * (bottom-to-top) order. Only the removal of a window changes it while the
+   * overlay is open; cycling hit-tests against it.
+   */
+  layout: DepthViewLayout;
+}
+
 /**
  * A drawn window we mounted plus the bookkeeping we need to tear it down
  * cleanly: its group, its own clone and its attached transients' clones.
@@ -153,6 +173,8 @@ interface MountedClone {
    * the transients' clones at their offsets from it.
    */
   readonly group: Clutter.Actor;
+  /** The depth view of the monitor the window belongs to. */
+  readonly view: MountedView;
   readonly clone: Clutter.Clone;
   readonly win: Meta.Window;
   readonly desc: WindowDescription;
@@ -178,21 +200,15 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   private lastCycledAt: number | null = null;
   /** The windows the last mount considered, for the Inspect snapshot (development builds). */
   private considered: readonly ConsideredWindow[] = [];
-  /** Origin of the work area the clones were laid out in. */
-  private workAreaOrigin = { x: 0, y: 0 };
-  /**
-   * The layout computed at mount, for the clones in mount (bottom-to-top)
-   * order. It does not change while the overlay is open; cycling
-   * hit-tests against it.
-   */
-  private layout: DepthViewLayout | null = null;
+  /** One per monitor while mounted, in the surfaces' order; empty otherwise. */
+  private views: MountedView[] = [];
   /** Index into {@link clones} of the focused clone, or `null`. */
   private focused: number | null = null;
   /** The group whose click activated its window, painted on top while closing. */
   private activatedGroup: Clutter.Actor | null = null;
   /**
-   * The group of windows the strip shows ({@link windowsUnder} order), or
-   * `null` while it is hidden. Scrolling on the strip cycles this group.
+   * The group of windows the strip shows ({@link windowsUnder} order), all on
+   * one monitor, or `null` while it is hidden. Scrolling on the strip cycles this group.
    */
   private hoverGroup: readonly number[] | null = null;
   /** The `onActivated` of the current mount, run by a thumbnail click too. */
@@ -223,13 +239,12 @@ export class GnomeWindowMirror implements WindowMirrorPort {
 
   constructor(
     /**
-     * Callback that returns the parent the clones should be attached to.
-     * The overlay actor owns the container; passing a getter (rather than
-     * the actor itself) lets the overlay defer creating its scene graph
-     * until `mount()` time and avoids holding a stale reference across
-     * teardown.
+     * Callback that returns what to draw on, one surface per monitor. The
+     * overlay actor owns the surfaces; passing a getter (rather than the
+     * actor itself) lets the overlay match them to the monitors each time it
+     * is shown and avoids holding a stale reference across teardown.
      */
-    private readonly getContainer: () => St.Widget | null,
+    private readonly getSurfaces: () => readonly OverlaySurface[],
     /** The strip of thumbnails of the windows under the pointer. */
     private readonly strip: CycleStrip,
     timeout: TimeoutPort
@@ -263,18 +278,12 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     // previous mount's list in the snapshot as if it were this one's.
     this.considered = [];
 
-    const container = this.getContainer();
-    if (container === null) {
-      console.warn('[Zatto] GnomeWindowMirror.mount: no clone container available');
+    const surfaces = this.getSurfaces();
+    if (surfaces.length === 0) {
+      console.warn('[Zatto] GnomeWindowMirror.mount: no surface available');
       return false;
     }
-
-    const workArea = primaryWorkArea();
-    if (workArea === null) {
-      console.warn('[Zatto] GnomeWindowMirror.mount: no primary monitor available');
-      return false;
-    }
-    this.workAreaOrigin = { x: workArea.x, y: workArea.y };
+    const monitors = surfaces.map(({ monitor }) => monitor);
     this.activatedGroup = null;
     this.closing = false;
     this.focused = null;
@@ -300,22 +309,27 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     const entries = attachTransients(descriptions)
       .map(({ parent, transients, activate }) => {
         const { actor, win } = all[parent];
+        // A window off every monitor goes to the first one, whose layout
+        // moves it into view.
+        const monitorIndex = monitorOfFrame(win.get_frame_rect(), monitors) ?? 0;
+        const surface = surfaces[monitorIndex];
         return {
+          monitorIndex,
           parent,
           activate,
           actor,
           win,
           desc: all[parent].desc,
           activateWin: all[activate].win,
-          frame: this.frameRectOf(win),
-          rect: this.bufferRectOf(win),
+          frame: frameRectOf(win, surface),
+          rect: bufferRectOf(win, surface),
           transients: transients
             .map((t) => ({
               index: t,
               actor: all[t].actor,
               win: all[t].win,
               desc: all[t].desc,
-              rect: this.bufferRectOf(all[t].win),
+              rect: bufferRectOf(all[t].win, surface),
             }))
             .filter(({ rect }) => isNonEmpty(rect)),
         };
@@ -336,22 +350,34 @@ export class GnomeWindowMirror implements WindowMirrorPort {
           )
         )
       : [];
-    const layout = computeDepthLayout(
-      entries.map(({ frame }) => frame),
-      { width: workArea.width, height: workArea.height },
-      DEPTH_VIEW_TUNING
-    );
-    this.layout = layout;
+    const views = surfaces.map((surface, monitorIndex) => ({
+      monitorIndex,
+      surface,
+      layout: computeDepthLayout(
+        entries.filter((entry) => entry.monitorIndex === monitorIndex).map(({ frame }) => frame),
+        { width: surface.workArea.width, height: surface.workArea.height },
+        DEPTH_VIEW_TUNING
+      ),
+    }));
+    this.views = views;
     const animate = shouldAnimate();
 
-    // Start from the desktop: an untransformed container, every clone on
+    // Start from the desktop: untransformed containers, every clone on
     // its window actor's rect and fully opaque.
-    container.remove_all_transitions();
-    container.set_pivot_point(0, 0);
-    container.set_scale(1, 1);
-    container.set_translation(0, 0, 0);
+    for (const { surface } of views) {
+      const container = surface.cloneContainer;
+      container.remove_all_transitions();
+      container.set_pivot_point(0, 0);
+      container.set_scale(1, 1);
+      container.set_translation(0, 0, 0);
+    }
 
-    entries.forEach(({ actor, win, desc, activateWin, rect, frame, transients }, index) => {
+    // How many clones each view has so far: the next one's layout entry.
+    const placed = views.map(() => 0);
+    for (const entry of entries) {
+      const { monitorIndex, actor, win, desc, activateWin, rect, frame, transients } = entry;
+      const view = views[monitorIndex];
+      const placement = view.layout.clones[placed[monitorIndex]++];
       // Clicks on the window's clone or on any of its transients' clones
       // pick this entry; the entry is looked up when the click arrives.
       let mounted: MountedClone | null = null;
@@ -393,9 +419,10 @@ export class GnomeWindowMirror implements WindowMirrorPort {
           };
         });
 
-        container.add_child(group);
+        view.surface.cloneContainer.add_child(group);
         mounted = {
           group,
+          view,
           clone,
           win,
           desc,
@@ -416,7 +443,6 @@ export class GnomeWindowMirror implements WindowMirrorPort {
         this.watchGone(transient.win, transient.desc.id);
       }
 
-      const placement = layout.clones[index];
       const target = {
         x: rect.x + (placement?.offsetX ?? 0),
         y: rect.y + (placement?.offsetY ?? 0),
@@ -428,24 +454,27 @@ export class GnomeWindowMirror implements WindowMirrorPort {
         group.set_position(target.x, target.y);
         group.opacity = target.opacity;
       }
-    });
+    }
 
-    // Fit once, on the container, so every window keeps its x, y
-    // relationship: the scale and shift are identity unless the offset
+    // Fit once per monitor, on the container, so every window keeps its
+    // x, y relationship: the scale and shift are identity unless the offset
     // clones would leave the work area.
-    const { scale, translationX, translationY } = layout.container;
-    if (animate) {
-      container.ease({
-        scale_x: scale,
-        scale_y: scale,
-        translation_x: translationX,
-        translation_y: translationY,
-        duration: DEPTH_VIEW_TUNING.transitionMs,
-        mode: EASE_MODE,
-      });
-    } else {
-      container.set_scale(scale, scale);
-      container.set_translation(translationX, translationY, 0);
+    for (const { surface, layout } of views) {
+      const container = surface.cloneContainer;
+      const { scale, translationX, translationY } = layout.container;
+      if (animate) {
+        container.ease({
+          scale_x: scale,
+          scale_y: scale,
+          translation_x: translationX,
+          translation_y: translationY,
+          duration: DEPTH_VIEW_TUNING.transitionMs,
+          mode: EASE_MODE,
+        });
+      } else {
+        container.set_scale(scale, scale);
+        container.set_translation(translationX, translationY, 0);
+      }
     }
 
     // A mount that found no window is not torn down before the next one.
@@ -462,16 +491,13 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   }
 
   cycleAt(point: Point, direction: CycleDirection): boolean {
-    const container = this.getContainer();
-    const layout = this.layout;
-    if (container === null || layout === null || this.clones.length === 0 || this.closing) {
+    if (this.clones.length === 0 || this.closing) {
       return false;
     }
 
     // The strip is drawn over the clones, so scrolling on it cycles the
     // group it shows, not the windows beneath it.
-    const onStrip = this.strip.covers(this.toWorkArea(point));
-    const group = onStrip ? this.hoverGroup : this.groupAt(point, layout);
+    const group = this.isOnStrip(point) ? this.hoverGroup : this.groupAt(point);
     if (group === null || group.length < 2) {
       return false;
     }
@@ -479,7 +505,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     if (next === this.focused) {
       return false;
     }
-    this.focusOn(next, group, container, layout);
+    this.focusOn(next, group);
     return true;
   }
 
@@ -490,12 +516,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
    * is the group the move happened in, so the strip can be shown for it if
    * no motion has reached the strip yet.
    */
-  private focusOn(
-    index: number,
-    group: readonly number[],
-    container: St.Widget,
-    layout: DepthViewLayout
-  ): void {
+  private focusOn(index: number, group: readonly number[]): void {
     const animate = shouldAnimate();
     const setOpacity = (group: Clutter.Actor, opacity: number) => {
       if (animate) {
@@ -508,11 +529,11 @@ export class GnomeWindowMirror implements WindowMirrorPort {
 
     const previous = this.focused;
     if (previous !== null) {
-      this.restoreMountPosition(container, previous);
-      setOpacity(this.clones[previous].group, layout.clones[previous]?.opacity ?? 255);
+      this.restoreMountPosition(previous);
+      setOpacity(this.clones[previous].group, Math.round(DEPTH_VIEW_TUNING.opacity * 255));
     }
-    const focusedGroup = this.clones[index].group;
-    container.set_child_above_sibling(focusedGroup, null);
+    const { group: focusedGroup, view } = this.clones[index];
+    view.surface.cloneContainer.set_child_above_sibling(focusedGroup, null);
     setOpacity(focusedGroup, Math.round(DEPTH_VIEW_TUNING.focusedOpacity * 255));
 
     this.focused = index;
@@ -531,8 +552,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   }
 
   hoverAt(point: Point): void {
-    const layout = this.layout;
-    if (layout === null || this.clones.length === 0 || this.closing) {
+    if (this.clones.length === 0 || this.closing) {
       return;
     }
     this.pointer = point;
@@ -540,20 +560,17 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     // The strip is drawn over the clones, so a pointer on it is not on the
     // windows beneath it: keep the strip as it is, or it would be rebuilt
     // for those windows as the pointer reaches a thumbnail.
-    if (this.strip.covers(this.toWorkArea(point))) {
+    if (this.isOnStrip(point)) {
       this.stripGrace.pointerOnStrip();
       // Pointing at a thumbnail focuses its window, so the pointer can pick
       // along the strip as the wheel does; the background, the gaps and
       // the title band leave the focus alone.
-      const position = this.strip.thumbAt(this.toWorkArea(point));
+      const position = this.strip.thumbAt(this.onStripSurface(point));
       const shown = this.hoverGroup;
       if (position !== null && shown !== null) {
         const index = shown[shown.length - 1 - position];
         if (index !== undefined && index !== this.focused) {
-          const container = this.getContainer();
-          if (container !== null) {
-            this.focusOn(index, shown, container, layout);
-          }
+          this.focusOn(index, shown);
         }
       }
       return;
@@ -564,12 +581,11 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     // has stayed there for the grace period. Until then the strip still
     // shows the previous group, while a click or Enter acts on what is
     // under the pointer.
-    this.stripGrace.pointerOver(this.groupAt(point, layout));
+    this.stripGrace.pointerOver(this.groupAt(point));
   }
 
   unmount(options: UnmountOptions = {}): void {
-    const container = this.getContainer();
-    if (options.immediate === true || container === null || !shouldAnimate()) {
+    if (options.immediate === true || this.views.length === 0 || !shouldAnimate()) {
       this.teardown();
       options.onDone?.();
       return;
@@ -584,7 +600,10 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     this.closing = true;
     this.hideStrip();
     this.hideCloseButton();
-    container.remove_all_transitions();
+    const containers = this.views.map(({ surface }) => surface.cloneContainer);
+    for (const container of containers) {
+      container.remove_all_transitions();
+    }
     for (const { group, transients } of this.clones) {
       group.remove_all_transitions();
       for (const { clone } of transients) {
@@ -599,11 +618,11 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     // The ease below takes every clone to full opacity, so the focus's
     // opacity needs no separate undo.
     this.focused = null;
-    for (const { group } of this.clones) {
-      container.set_child_above_sibling(group, null);
+    for (const { group, view } of this.clones) {
+      view.surface.cloneContainer.set_child_above_sibling(group, null);
     }
-    if (this.activatedGroup !== null && this.activatedGroup.get_parent() === container) {
-      container.set_child_above_sibling(this.activatedGroup, null);
+    if (this.activatedGroup !== null) {
+      this.activatedGroup.get_parent()?.set_child_above_sibling(this.activatedGroup, null);
     }
 
     // One count per ease plus one for this loop, so a callback that runs
@@ -627,8 +646,10 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     };
 
     // Ease back from wherever the open ease (or a previous close) left
-    // everything: the container to identity, each clone onto its window.
-    ease(container, { scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0 });
+    // everything: the containers to identity, each clone onto its window.
+    for (const container of containers) {
+      ease(container, { scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0 });
+    }
     for (const mounted of this.clones) {
       // A click during the close must not activate another window.
       mounted.clone.reactive = false;
@@ -638,7 +659,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
       // relative to its parent while the overlay was open.
       for (const transient of mounted.transients) {
         transient.clone.reactive = false;
-        const offset = this.transientOffsetOf(transient, target);
+        const offset = this.transientOffsetOf(transient, mounted.view.surface, target);
         if (offset !== null) {
           ease(transient.clone, offset);
         }
@@ -654,22 +675,24 @@ export class GnomeWindowMirror implements WindowMirrorPort {
       lastCycledAt: this.lastCycledAt,
       stripCount: this.strip.count,
       closeButtonOn: this.buttonOn === null ? null : (this.clones[this.buttonOn]?.desc.id ?? null),
+      monitors: this.views.map(({ monitorIndex, layout }) => ({
+        monitorIndex,
+        clonedCount: layout.clones.length,
+        scale: layout.container.scale,
+      })),
       windows: this.considered,
     };
   }
 
-  /** The indices of the clones drawn under `point` (stage coordinates), bottom to top. */
   activateAt(point: Point): boolean {
-    const layout = this.layout;
-    if (layout === null || this.clones.length === 0 || this.closing) {
+    if (this.clones.length === 0 || this.closing) {
       return false;
     }
     let index = this.focused;
     if (index === null) {
       // No focus yet: the window a click here would raise, the frontmost
       // one drawn under the point (or shown frontmost by the strip).
-      const onStrip = this.strip.covers(this.toWorkArea(point));
-      const group = onStrip ? this.hoverGroup : this.groupAt(point, layout);
+      const group = this.isOnStrip(point) ? this.hoverGroup : this.groupAt(point);
       if (group === null || group.length === 0) {
         return false;
       }
@@ -683,26 +706,62 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     return true;
   }
 
-  private groupAt(point: Point, layout: DepthViewLayout): number[] {
-    return windowsUnder(
-      this.toWorkArea(point),
-      this.clones.map(({ frame }) => frame),
-      layout
+  /** The indices of the clones drawn under `point` (stage coordinates), bottom to top. */
+  private groupAt(point: Point): number[] {
+    const found = monitorOfPoint(
+      point,
+      this.views.map(({ surface }) => surface.monitor)
     );
+    if (found === null) {
+      return [];
+    }
+    const view = this.views[found];
+    return this.windowsIn(view, toWorkArea(point, view.surface));
   }
 
-  /** `point` (stage coordinates) relative to the mounted work area. */
-  private toWorkArea(point: Point): Point {
-    return { x: point.x - this.workAreaOrigin.x, y: point.y - this.workAreaOrigin.y };
+  /**
+   * The indices of `view`'s clones drawn under `point` (relative to its work
+   * area), bottom to top.
+   */
+  private windowsIn(view: MountedView, point: Point): number[] {
+    const members = this.membersOf(view);
+    return windowsUnder(
+      point,
+      members.map((index) => this.clones[index].frame),
+      view.layout
+    ).map((position) => members[position]);
+  }
+
+  /** The indices of `view`'s clones, bottom to top: the order of its layout's entries. */
+  private membersOf(view: MountedView): number[] {
+    return this.clones.flatMap((mounted, index) => (mounted.view === view ? [index] : []));
+  }
+
+  /** `point` (stage coordinates) relative to the work area the strip is shown on. */
+  private onStripSurface(point: Point): Point {
+    const first = this.hoverGroup?.[0];
+    const mounted = first === undefined ? undefined : this.clones[first];
+    return mounted === undefined ? point : toWorkArea(point, mounted.view.surface);
+  }
+
+  /** Whether `point` (stage coordinates) lies on the strip. */
+  private isOnStrip(point: Point): boolean {
+    return this.hoverGroup !== null && this.strip.covers(this.onStripSurface(point));
   }
 
   /**
    * Show `group` ({@link windowsUnder} order) in the strip, front to back,
-   * highlighting the focused member, and remember it as the hover group.
+   * highlighting the focused member, and remember it as the hover group. The
+   * strip goes on the group's monitor.
    */
   private showStrip(group: readonly number[]): void {
     // A scroll may show a group before its grace period ends.
     this.stripGrace.cancel();
+    const first = this.clones[group[0]];
+    if (first === undefined) {
+      this.hideStrip();
+      return;
+    }
     this.hoverGroup = group;
     const members: CycleStripMember[] = [...group].reverse().map((index) => {
       const mounted = this.clones[index];
@@ -714,7 +773,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
         onActivate: () => this.activateMounted(mounted),
       };
     });
-    this.strip.show(members, focusWithin(group, this.focused));
+    this.strip.show(first.view.surface.chromeContainer, members, focusWithin(group, this.focused));
   }
 
   /** Hide the strip, dropping the hover group and any pending change. */
@@ -742,37 +801,39 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   /**
    * Put the group at `index` back at its mount position among the
    * container's children: directly above the nearest group below it in
-   * mount order, or at the bottom if there is none. Every other group is
+   * mount order on its monitor, or at the bottom if there is none. Every other group is
    * at its mount position, since at most one group is ever raised.
    */
-  private restoreMountPosition(container: St.Widget, index: number): void {
-    const { group } = this.clones[index];
-    const below = index > 0 ? this.clones[index - 1].group : null;
-    if (below === null) {
+  private restoreMountPosition(index: number): void {
+    const { group, view } = this.clones[index];
+    const container = view.surface.cloneContainer;
+    const below = this.membersOf(view)
+      .filter((member) => member < index)
+      .at(-1);
+    if (below === undefined) {
       container.set_child_below_sibling(group, null);
     } else {
-      container.set_child_above_sibling(group, below);
+      container.set_child_above_sibling(group, this.clones[below].group);
     }
   }
 
   /**
-   * Synchronously remove every clone, reset the container to identity,
+   * Synchronously remove every clone, reset the containers to identity,
    * and complete every close still waiting for its ease.
    */
   private teardown(): void {
     this.generation++;
-    const container = this.getContainer();
-    if (container !== null) {
-      container.remove_all_transitions();
-      container.set_scale(1, 1);
-      container.set_translation(0, 0, 0);
+    for (const { surface } of this.views) {
+      surface.cloneContainer.remove_all_transitions();
+      surface.cloneContainer.set_scale(1, 1);
+      surface.cloneContainer.set_translation(0, 0, 0);
     }
     this.disconnectWindowCreated();
     for (const mounted of this.clones) {
       this.disposeClone(mounted);
     }
     this.clones = [];
-    this.layout = null;
+    this.views = [];
     this.focused = null;
     this.buttonOn = null;
     this.pointer = null;
@@ -791,28 +852,6 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     }
   }
 
-  /** Work-area-relative frame rect of `win`: the visible window. */
-  private frameRectOf(win: Meta.Window): Rect {
-    return this.toWorkAreaRect(win.get_frame_rect());
-  }
-
-  /**
-   * Work-area-relative buffer rect of `win`: the rect its window actor
-   * spans, shadows and invisible borders included.
-   */
-  private bufferRectOf(win: Meta.Window): Rect {
-    return this.toWorkAreaRect(win.get_buffer_rect());
-  }
-
-  private toWorkAreaRect(rect: Rect): Rect {
-    return {
-      x: rect.x - this.workAreaOrigin.x,
-      y: rect.y - this.workAreaOrigin.y,
-      width: rect.width,
-      height: rect.height,
-    };
-  }
-
   /**
    * Where a clone lands on close: its window's current buffer rect, so the
    * real window reappears exactly under it even if it moved while the
@@ -822,7 +861,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
    */
   private closeTargetOf(mounted: MountedClone): Rect {
     try {
-      const rect = this.bufferRectOf(mounted.win);
+      const rect = bufferRectOf(mounted.win, mounted.view.surface);
       if (isNonEmpty(rect)) {
         return rect;
       }
@@ -834,13 +873,17 @@ export class GnomeWindowMirror implements WindowMirrorPort {
 
   /**
    * Where a transient's clone lands on close, relative to its parent's
-   * group landing on `parentTarget`: its window's current offset from
+   * group landing on `parentTarget` of `surface`: its window's current offset from
    * there, so the real dialog reappears exactly under it. `null` (stay
    * put) if the window is gone or reports a degenerate rect.
    */
-  private transientOffsetOf(transient: MountedTransient, parentTarget: Rect): Point | null {
+  private transientOffsetOf(
+    transient: MountedTransient,
+    surface: OverlaySurface,
+    parentTarget: Rect
+  ): Point | null {
     try {
-      const rect = this.bufferRectOf(transient.win);
+      const rect = bufferRectOf(transient.win, surface);
       if (isNonEmpty(rect)) {
         return { x: rect.x - parentTarget.x, y: rect.y - parentTarget.y };
       }
@@ -906,32 +949,32 @@ export class GnomeWindowMirror implements WindowMirrorPort {
   }
 
   /** The windows drawn under the last pointer position: none on the strip, or before any. */
-  private windowsUnderPointer(layout: DepthViewLayout): number[] {
+  private windowsUnderPointer(): number[] {
     const pointer = this.pointer;
-    if (pointer === null || this.strip.covers(this.toWorkArea(pointer))) {
-      return [];
-    }
-    return this.groupAt(pointer, layout);
+    return pointer === null || this.isOnStrip(pointer) ? [] : this.groupAt(pointer);
   }
 
   /** Put the close button on the window `closeButtonCarrier()` picks, or hide it. */
   private updateCloseButton(): void {
-    const layout = this.layout;
-    const container = this.getContainer();
-    if (layout === null || container === null || this.closing || this.clones.length === 0) {
+    if (this.closing || this.clones.length === 0) {
       this.hideCloseButton();
       return;
     }
     const pointer = this.pointer;
+    const current = this.buttonOn === null ? undefined : this.clones[this.buttonOn];
     let button: ButtonPointer = 'elsewhere';
     if (this.closeButton.isHeld()) {
       button = 'holding';
-    } else if (pointer !== null && this.closeButton.covers(this.toWorkArea(pointer))) {
+    } else if (
+      pointer !== null &&
+      current !== undefined &&
+      this.closeButton.covers(toWorkArea(pointer, current.view.surface))
+    ) {
       button = 'over';
     }
     const carrier = closeButtonCarrier(
       this.focused,
-      this.windowsUnderPointer(layout),
+      this.windowsUnderPointer(),
       this.buttonOn,
       button
     );
@@ -949,7 +992,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     const { frame, rect } = mounted;
     this.closeButton.showOn({
       group: mounted.group,
-      container,
+      container: mounted.view.surface.cloneContainer,
       frameInGroup: {
         x: frame.x - rect.x,
         y: frame.y - rect.y,
@@ -971,7 +1014,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
    * acts on the window the press was made on before the button can move.
    */
   private onCloseButtonReleased(): void {
-    if (this.layout === null || this.closing) {
+    if (this.clones.length === 0 || this.closing) {
       return;
     }
     const [x, y] = global.get_pointer();
@@ -1055,12 +1098,10 @@ export class GnomeWindowMirror implements WindowMirrorPort {
    */
   private removeGroup(index: number): void {
     const mounted = this.clones[index];
-    const layout = this.layout;
-    const container = this.getContainer();
-    if (mounted === undefined || layout === null) {
+    if (mounted === undefined) {
       return;
     }
-    const overlap = this.overlapOf(index, layout);
+    const overlap = this.overlapOf(index);
     const nextFocus = focusAfterClose(index, this.focused, overlap);
 
     // A button held on another window stays there, so its release still
@@ -1075,13 +1116,14 @@ export class GnomeWindowMirror implements WindowMirrorPort {
     if (this.activatedGroup === mounted.group) {
       this.activatedGroup = null;
     }
+    const { view } = mounted;
+    const position = this.membersOf(view).indexOf(index);
+    view.layout = {
+      clones: view.layout.clones.filter((_, i) => i !== position),
+      container: view.layout.container,
+    };
     this.disposeClone(mounted);
     this.clones.splice(index, 1);
-    const remaining: DepthViewLayout = {
-      clones: layout.clones.filter((_, i) => i !== index),
-      container: layout.container,
-    };
-    this.layout = remaining;
     // The focus as it stands without the window; a focused clone that went
     // was destroyed raised, so nothing needs to be put back.
     this.focused = this.focused === null ? null : (withoutIndex([this.focused], index)[0] ?? null);
@@ -1099,8 +1141,8 @@ export class GnomeWindowMirror implements WindowMirrorPort {
       }
     }
 
-    if (nextFocus !== null && nextFocus !== this.focused && container !== null) {
-      this.focusOn(nextFocus, withoutIndex(overlap, index), container, remaining);
+    if (nextFocus !== null && nextFocus !== this.focused) {
+      this.focusOn(nextFocus, withoutIndex(overlap, index));
     }
     this.updateCloseButton();
   }
@@ -1113,16 +1155,16 @@ export class GnomeWindowMirror implements WindowMirrorPort {
    * is elsewhere, and on a frame smaller than the button its centre lies
    * outside the frame).
    */
-  private overlapOf(index: number, layout: DepthViewLayout): number[] {
-    const underPointer = this.windowsUnderPointer(layout);
+  private overlapOf(index: number): number[] {
+    const underPointer = this.windowsUnderPointer();
     if (underPointer.includes(index) || this.focused !== index) {
       return underPointer;
     }
-    const frames = this.clones.map(({ frame }) => frame);
-    const drawn = drawnFrame(frames[index], index, layout);
+    const { frame, view } = this.clones[index];
+    const drawn = drawnFrame(frame, this.membersOf(view).indexOf(index), view.layout);
     // Without a button (none was ever created), the frame's centre.
     const button = this.closeButton.rectOn(drawn) ?? drawn;
-    return windowsUnder(closeButtonProbe(button, drawn), frames, layout);
+    return this.windowsIn(view, closeButtonProbe(button, drawn));
   }
 
   /**
@@ -1135,8 +1177,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
       return;
     }
     const actor = win.get_compositor_private<Meta.WindowActor | null>();
-    const rect = this.bufferRectOf(win);
-    if (actor === null || !isNonEmpty(rect)) {
+    if (actor === null || !isNonEmpty(win.get_buffer_rect())) {
       if (!this.pendingShown.has(win)) {
         this.pendingShown.set(
           win,
@@ -1166,6 +1207,7 @@ export class GnomeWindowMirror implements WindowMirrorPort {
 
     // Above the window's clone and its other transients, at its real
     // offset from the window, as the mount places the ones present then.
+    const rect = bufferRectOf(win, mounted.view.surface);
     const clone = new Clutter.Clone({ source: actor, reactive: true });
     mounted.group.add_child(clone);
     clone.set_position(rect.x - mounted.rect.x, rect.y - mounted.rect.y);
@@ -1253,6 +1295,29 @@ function describeConsidered(
     title: win.get_title() ?? null,
     wmClass: win.get_wm_class() ?? null,
   }));
+}
+
+/** `point` (stage coordinates) relative to `surface`'s work area. */
+function toWorkArea(point: Point, { workArea }: OverlaySurface): Point {
+  return { x: point.x - workArea.x, y: point.y - workArea.y };
+}
+
+/** Frame rect of `win`, the visible window, relative to `surface`'s work area. */
+function frameRectOf(win: Meta.Window, surface: OverlaySurface): Rect {
+  return toWorkAreaRect(win.get_frame_rect(), surface);
+}
+
+/**
+ * Buffer rect of `win` relative to `surface`'s work area: the rect its window
+ * actor spans, shadows and invisible borders included.
+ */
+function bufferRectOf(win: Meta.Window, surface: OverlaySurface): Rect {
+  return toWorkAreaRect(win.get_buffer_rect(), surface);
+}
+
+function toWorkAreaRect(rect: Rect, surface: OverlaySurface): Rect {
+  const { width, height } = rect;
+  return { ...toWorkArea(rect, surface), width, height };
 }
 
 function isNonEmpty(rect: Rect): boolean {

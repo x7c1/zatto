@@ -60,8 +60,8 @@ export interface OpenGatePort {
 }
 
 /**
- * The visible overlay surface (a work-area dimmer hosting the window
- * clones).
+ * The visible overlay (a work-area dimmer on every monitor, hosting the
+ * window clones).
  *
  * The controller does not care about the actor's internal hierarchy; it only
  * needs to mount it, toggle its visibility, and tear it down. {@link show}
@@ -73,8 +73,16 @@ export interface OverlayActorPort {
   mount(): void;
   /** Make the mounted actor visible. No-op if not mounted. */
   show(): void;
-  /** Hide the actor. No-op if not mounted. */
+  /**
+   * Start hiding the actor. What it hosts stays drawn until {@link clear}, so
+   * the clones can ease back. No-op if not mounted.
+   */
   hide(): void;
+  /**
+   * The clones are gone and the real windows are back: after {@link hide}, the
+   * actor may leave the screen as soon as its shade has faded.
+   */
+  clear(): void;
   /** Whether the overlay is meant to be visible (set by `show()`, cleared by `hide()`). */
   isVisible(): boolean;
   /** Unmount and free resources. Must be idempotent. */
@@ -187,6 +195,12 @@ export interface WindowMirrorSnapshot {
    * close button, or `null` while no clone does.
    */
   readonly closeButtonOn: number | null;
+  /** Each monitor's depth view while mounted: its windows, and how far they are scaled to fit. */
+  readonly monitors: readonly {
+    readonly monitorIndex: number;
+    readonly clonedCount: number;
+    readonly scale: number;
+  }[];
   /**
    * The windows the last `mount()` considered, bottom to top, each with
    * what became of it: drawn as a root, attached to one, or not drawn and
@@ -230,7 +244,7 @@ export interface UnmountOptions {
  */
 export interface WindowMirrorPort {
   /**
-   * Mount the live clones into the overlay's clone container. Returns `true`
+   * Mount the live clones into the overlay, each on its window's monitor. Returns `true`
    * if at least one clone was attached, `false` if no eligible window was
    * available (the overlay should still open so the user sees the dim plate
    * and can dismiss).
@@ -270,7 +284,7 @@ export interface WindowMirrorPort {
   /**
    * Track the pointer at `point` (stage coordinates) for the cycle strip.
    * Shows the windows drawn under the point, one or more, as a strip of
-   * thumbnails along the bottom of the depth view, frontmost first, with
+   * thumbnails along the bottom of the windows' monitor, frontmost first, with
    * the focused one highlighted; a point over no window hides the strip.
    * While no strip is shown, it appears at once. While one is shown, a
    * point over a different group, or over no window, changes it only after

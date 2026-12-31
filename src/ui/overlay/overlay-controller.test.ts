@@ -181,6 +181,44 @@ describe('OverlayController', () => {
     });
   });
 
+  describe('closeAtOnce() (the monitor layout changed)', () => {
+    it('closes an open overlay without waiting for an ease', () => {
+      const { controller, hotCorner, actor, modalGrab, windowMirror, realWindows } = setup();
+      windowMirror.deferUnmountDone = true;
+      hotCorner.fireEnter();
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(actor.isVisible()).toBe(false);
+      expect(modalGrab.isHeld()).toBe(false);
+      expect(realWindows.snapshot().hidden).toBe(false);
+      expect(windowMirror.lastActivatedAt).toBeNull();
+    });
+
+    it('lands a close still easing', () => {
+      const { controller, hotCorner, modalGrab, windowMirror, realWindows } = setup();
+      windowMirror.deferUnmountDone = true;
+      hotCorner.fireEnter();
+      modalGrab.fireEsc();
+      expect(controller.snapshot().overlay.state).toBe('closing');
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(realWindows.snapshot().hidden).toBe(false);
+    });
+
+    it('does nothing while closed', () => {
+      const { controller, windowMirror } = setup();
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(windowMirror.unmountCount).toBe(0);
+    });
+  });
+
   describe('open gate', () => {
     it('leaves the overlay closed, with nothing set up, when the gate refuses', () => {
       const openGate = { allowOpen: vi.fn(() => false) };
@@ -417,6 +455,7 @@ describe('OverlayController', () => {
           lastCycledAt: null,
           stripCount: 0,
           closeButtonOn: null,
+          monitors: [],
           windows: [],
         },
         realWindows: { hidden: false, lastRestoredAt: 1_000 },
@@ -438,6 +477,7 @@ describe('OverlayController', () => {
           lastCycledAt: null,
           stripCount: 0,
           closeButtonOn: null,
+          monitors: [],
           windows: [],
         },
         realWindows: { hidden: true, lastRestoredAt: 1_000 },
@@ -734,6 +774,20 @@ describe('OverlayController', () => {
       env.advance(150); // clear the debounce window
       return env;
     }
+
+    it('keeps the clones drawn until the real windows are back', () => {
+      const { actor, modalGrab, windowMirror, realWindows } = setupOpen();
+      const hiddenAtClear: boolean[] = [];
+      actor.onClear = () => hiddenAtClear.push(realWindows.snapshot().hidden);
+
+      modalGrab.fireEsc();
+      expect(actor.isVisible()).toBe(false);
+      expect(actor.drawn).toBe(true);
+
+      windowMirror.finishUnmount();
+      expect(actor.drawn).toBe(false);
+      expect(hiddenAtClear).toEqual([false]);
+    });
     type OpenEnv = ReturnType<typeof setupOpen>;
 
     const closePaths = [
@@ -968,6 +1022,7 @@ describe('OverlayController', () => {
 
           expect(controller.snapshot().overlay.state).toBe('closed');
           expect(actor.isVisible()).toBe(false);
+          expect(actor.drawn).toBe(false);
           expect(modalGrab.isHeld()).toBe(false);
           expect(modalGrab.releaseCount).toBe(grabAcquired ? 1 : 0);
           expect(windowMirror.unmountCalls).toEqual(mountStarted ? [{ immediate: true }] : []);

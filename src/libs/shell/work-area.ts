@@ -8,21 +8,31 @@ export interface WorkArea {
   readonly height: number;
 }
 
+/** A monitor's rect and its work area, both in stage coordinates. */
+export interface MonitorArea {
+  readonly monitor: WorkArea;
+  readonly workArea: WorkArea;
+}
+
 /**
- * The primary monitor's work area: the monitor minus the struts the top
- * bar and the dock reserve, the same area the Activities Overview lays
- * windows out in. `null` when there is no primary monitor.
+ * Every monitor with its work area: the monitor minus the struts the top
+ * bar and the dock reserve on it, the same area the Activities Overview lays
+ * windows out in. In `Main.layoutManager.monitors` order; empty when there is
+ * no monitor.
  *
- * The work area excludes the dock only when the dock reserves space
+ * A work area excludes the dock only when the dock reserves space
  * (Ubuntu's default, auto-hide off). With an auto-hiding dock it includes
  * the dock's strip, so the overlay draws there too; whether the dock shows
  * over it is the dock's own decision, and the overlay does not drive it.
  */
-export function primaryWorkArea(): WorkArea | null {
+export function monitorAreas(): MonitorArea[] {
   const { layoutManager } = Main;
-  if (!layoutManager.primaryMonitor) {
-    return null;
-  }
-  const { x, y, width, height } = layoutManager.getWorkAreaForMonitor(layoutManager.primaryIndex);
+  return layoutManager.monitors.map((monitor, index) => ({
+    monitor: rectOf(monitor),
+    workArea: rectOf(layoutManager.getWorkAreaForMonitor(index)),
+  }));
+}
+
+function rectOf({ x, y, width, height }: WorkArea): WorkArea {
   return { x, y, width, height };
 }

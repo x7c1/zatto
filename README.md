@@ -11,7 +11,7 @@ A GNOME Shell extension that lifts a window sitting one or two layers behind the
 
 ## Status
 
-Early development; the first release is v1. zatto supports GNOME Shell 50 only, and works on the primary monitor only. Behaviour and settings may still change between releases.
+Early development; the first release is v1. zatto supports GNOME Shell 50 only. Behaviour and settings may still change between releases.
 
 ## Documentation
 

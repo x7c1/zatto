@@ -49,6 +49,10 @@ export class FakeOverlayActor implements OverlayActorPort {
   destroyed = false;
   /** Test helper: make `show()` become visible and then throw. */
   showShouldThrow: Error | null = null;
+  /** Whether what the actor hosts may still be drawn: from `show()` until `clear()`. */
+  drawn = false;
+  /** Test helper: run at the start of every `clear()`. */
+  onClear: (() => void) | null = null;
   private visible = false;
 
   mount(): void {
@@ -60,6 +64,7 @@ export class FakeOverlayActor implements OverlayActorPort {
       return;
     }
     this.visible = true;
+    this.drawn = true;
     if (this.showShouldThrow !== null) {
       throw this.showShouldThrow;
     }
@@ -67,6 +72,11 @@ export class FakeOverlayActor implements OverlayActorPort {
 
   hide(): void {
     this.visible = false;
+  }
+
+  clear(): void {
+    this.onClear?.();
+    this.drawn = false;
   }
 
   isVisible(): boolean {
@@ -295,6 +305,7 @@ export class FakeWindowMirror implements WindowMirrorPort {
       lastCycledAt: this.lastCycledAt,
       stripCount: this.stripCount,
       closeButtonOn: null,
+      monitors: [],
       windows: [],
     };
   }

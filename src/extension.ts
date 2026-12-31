@@ -3,6 +3,7 @@
 import type Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
   GioNetworkStateProvider,
   GLibDateProvider,
@@ -46,6 +47,7 @@ export default class ZattoExtension extends Extension {
   private realWindows: GnomeRealWindows | null = null;
   private settings: Gio.Settings | null = null;
   private hotCornersChangedId: number | null = null;
+  private monitorsChangedId: number | null = null;
   private topBarIndicator: TopBarIndicatorManager | null = null;
   private notifications: ShellNotifications | null = null;
   private licenseHandler: LicenseStateHandler | null = null;
@@ -63,19 +65,19 @@ export default class ZattoExtension extends Extension {
     this.dbusReloader = reloader?.enable() ? reloader : null;
 
     const actor = new OverlayActor();
-    const modalGrab = new GnomeModalGrab(() => actor.getActor());
+    const modalGrab = new GnomeModalGrab(
+      () => actor.getActor(),
+      (target) => actor.isDimmer(target)
+    );
     this.settings = this.loadSettings();
     this.notifications = new ShellNotifications(() => this.openPreferences());
     this.licenseHandler = this.createLicenseHandler(this.settings, this.notifications);
     const hotCorner = new HotCornerTrigger(this.readHotCorners());
     // The strip's preferences button goes through the controller, which
     // closes the depth view before the window opens.
-    const cycleStrip = new CycleStrip(
-      () => actor.getChromeContainer(),
-      () => this.overlayController?.openPreferences()
-    );
+    const cycleStrip = new CycleStrip(() => this.overlayController?.openPreferences());
     const windowMirror = new GnomeWindowMirror(
-      () => actor.getCloneContainer(),
+      () => actor.getSurfaces(),
       cycleStrip,
       new GLibTimeout()
     );
@@ -99,6 +101,9 @@ export default class ZattoExtension extends Extension {
       }
     );
     this.overlayController.enable();
+    this.monitorsChangedId = Main.layoutManager.connect('monitors-changed', () =>
+      this.overlayController?.closeAtOnce()
+    );
 
     // The trigger swaps only its own corner actors, so a change is safe in
     // any overlay state; the controller never hears about it.
@@ -144,6 +149,13 @@ export default class ZattoExtension extends Extension {
     });
     this.hotCornersChangedId = null;
     this.settings = null;
+
+    safeDisable('monitorsChanged', () => {
+      if (this.monitorsChangedId !== null) {
+        Main.layoutManager.disconnect(this.monitorsChangedId);
+      }
+    });
+    this.monitorsChangedId = null;
 
     safeDisable('overlayController', () => this.overlayController?.disable());
     this.overlayController = null;

@@ -219,6 +219,18 @@ export class OverlayController {
   }
 
   /**
+   * Close the depth view with no ease, raising nothing: the monitor layout
+   * changed, so what is drawn no longer matches the monitors or the windows.
+   * Also lands a close still easing. A no-op while closed.
+   */
+  closeAtOnce(): void {
+    this.fsm.dismiss();
+    if (this.fsm.getState() === 'closing') {
+      this.windowMirror.unmount({ immediate: true });
+    }
+  }
+
+  /**
    * Read-only state snapshot for the D-Bus Inspect endpoint and any other
    * external observers. Cheap to call; allocates a fresh plain object so the
    * caller can serialize it without worrying about aliasing.
@@ -287,6 +299,7 @@ export class OverlayController {
         this.windowMirror.unmount({ immediate: true });
       }
       this.actor.hide();
+      this.actor.clear();
       this.fsm.abortOpen();
       throw err;
     }
@@ -321,6 +334,7 @@ export class OverlayController {
     this.windowMirror.unmount({
       onDone: () => {
         this.realWindows.show();
+        this.actor.clear();
         this.fsm.commitClosed();
       },
     });
