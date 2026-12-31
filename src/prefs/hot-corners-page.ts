@@ -1,5 +1,5 @@
 /**
- * The preferences page that chooses which corners of the primary monitor
+ * The preferences page that chooses which corners of each monitor
  * open the depth view. The corners are picked on a picture of the display:
  * a toggle at each corner writes the whole `hot-corners` list back,
  * and the extension follows the change live. The page is the window's

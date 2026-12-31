@@ -5,8 +5,7 @@ the top bar indicator that open it, and activate a license.
 
 ## Opening and closing the depth view
 
-Move the pointer into a hot corner of the primary monitor to open the depth
-view. The bottom-left and bottom-right corners do so by default; which
+Move the pointer into a hot corner of any monitor to open the depth view. The bottom-left and bottom-right corners do so by default; which
 corners do is set in the [preferences](#preferences). The
 [top bar indicator](#the-top-bar-indicator) opens it too. While zatto is
 [locked](#when-zatto-is-locked), it does not open.
@@ -171,6 +170,10 @@ A change applies at once, without logging out. The window has two pages:
 
 The page shows a picture of the display with a toggle at each of its four
 corners. A text below the picture says which corners open the depth view.
+
+With several monitors, the chosen corners apply to each of them, except a
+corner where another monitor continues past it: the pointer would not stop
+there but move on to that monitor.
 
 GNOME Shell's own Activities hot corner also lives in the top-left corner.
 If you switch zatto's top-left corner on while GNOME's is on too, the text
