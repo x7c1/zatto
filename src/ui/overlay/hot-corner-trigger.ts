@@ -1,7 +1,7 @@
 /**
- * Hot-corner trigger for a configurable set of corners of the primary
- * monitor (see {@link HotCorner}). Every corner fires the same handler, so the
- * controller sees a single trigger.
+ * Hot-corner trigger for a configurable set of corners (see
+ * {@link HotCorner}) on every monitor. Every corner fires the same handler, so
+ * the controller sees a single trigger.
  *
  * We deliberately use a small invisible reactive Clutter.Actor anchored to the
  * corner rather than `Layout.PressureBarrier` or the private `Layout.HotCorner`
@@ -17,11 +17,11 @@
  *      a PoC and keeps the surface area small.
  *
  * Each corner gets its own 5x5 px actor (smaller than a deliberate cursor
- * move), placed by {@link hotCornerRect}. The actors are invisible
+ * move), placed by {@link placeHotCorners}. The actors are invisible
  * (`opacity: 0`) but reactive, so they fire `enter-event` without any visual
  * disruption. While enabled, the trigger follows `monitors-changed` and moves
- * the actors to the new primary monitor's corners, so a layout change does not
- * leave them stranded away from the real corners. {@link
+ * the actors to the new layout's corners, so a layout change does not leave
+ * them stranded away from the real corners. {@link
  * HotCornerTrigger.setCorners} changes the corner set while enabled without
  * touching anything else (the overlay in particular), so a change can arrive
  * in any overlay state.
@@ -35,6 +35,12 @@
  * `enter-event`. We mirror Shell's own `Layout.HotCorner` guard: while the
  * Overview is active, ignore `enter-event` entirely.
  *
+ * Layout changes: moving an actor under the pointer, or Mutter moving the
+ * pointer off a monitor that went away, synthesizes an `enter-event` the same
+ * way. So enters are also ignored for {@link LAYOUT_SETTLE_MS} after
+ * `monitors-changed`; a pointer left resting in a corner has to leave it and
+ * come back.
+ *
  * Stacking: each trigger actor is added as top chrome (`addTopChrome`), above
  * everything `addChrome` places, popups included. A dock that reaches the
  * corner is ordinary chrome, and Ubuntu Dock removes and re-adds itself
@@ -47,17 +53,21 @@
  */
 
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { safeAddTopChrome } from '../../libs/shell/safe-add-chrome.js';
-import { type HotCorner, hotCornerRect } from './hot-corner-geometry.js';
+import { type HotCorner, type HotCornerPlacement, placeHotCorners } from './hot-corner-geometry.js';
 import type { HotCornerPort } from './ports.js';
 
 /** Side length (px) of the invisible reactive square anchored at each corner. */
 const HOT_CORNER_SIZE = 5;
 
+/** How long enters are ignored after the monitor layout changed, in ms. */
+const LAYOUT_SETTLE_MS = 1000;
+
 interface CornerActor {
-  readonly corner: HotCorner;
+  placement: HotCornerPlacement;
   readonly actor: St.Widget;
   readonly enterHandlerId: number;
 }
@@ -68,18 +78,25 @@ export class HotCornerTrigger implements HotCornerPort {
   private actors: CornerActor[] = [];
   private handler: (() => void) | null = null;
   private suppressed = false;
+  /** Monotonic time (µs) until which enters are ignored; see {@link LAYOUT_SETTLE_MS}. */
+  private settledAt = 0;
   private overviewShowingId: number | null = null;
   private overviewHiddenId: number | null = null;
   private monitorsChangedId: number | null = null;
 
-  /** @param corners Corners of the primary monitor that open the depth view. */
+  /** @param corners Corners of each monitor that open the depth view. */
   constructor(corners: readonly HotCorner[]) {
     this.corners = [...new Set(corners)];
   }
 
-  /** The corners the trigger currently covers (its configured set). */
+  /** The configured corner set. */
   getCorners(): readonly HotCorner[] {
     return this.corners;
+  }
+
+  /** The corners that have an actor now, monitor by monitor. */
+  getPlacements(): readonly HotCornerPlacement[] {
+    return this.actors.map(({ placement }) => placement);
   }
 
   /**
@@ -89,7 +106,7 @@ export class HotCornerTrigger implements HotCornerPort {
   setCorners(corners: readonly HotCorner[]): void {
     this.corners = [...new Set(corners)];
     if (this.enabled) {
-      this.syncToPrimaryMonitor('corners-changed');
+      this.syncToMonitors('corners-changed');
     }
   }
 
@@ -112,10 +129,11 @@ export class HotCornerTrigger implements HotCornerPort {
       this.suppressed = false;
     });
     this.monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
-      this.syncToPrimaryMonitor('monitors-changed');
+      this.settledAt = GLib.get_monotonic_time() + LAYOUT_SETTLE_MS * 1000;
+      this.syncToMonitors('monitors-changed');
     });
 
-    this.syncToPrimaryMonitor('enable');
+    this.syncToMonitors('enable');
   }
 
   /** Tear down the corner actors. Idempotent. */
@@ -133,57 +151,63 @@ export class HotCornerTrigger implements HotCornerPort {
       this.monitorsChangedId = null;
     }
     this.suppressed = false;
+    this.settledAt = 0;
     this.destroyActors();
     this.enabled = false;
   }
 
   /**
-   * Place one actor on each configured corner of the current primary monitor,
-   * creating missing actors and destroying those of corners no longer
-   * configured. Without a primary monitor the actors are removed until a later
+   * Place one actor on each configured corner of every monitor (see
+   * {@link placeHotCorners}), creating missing actors and destroying those no
+   * longer wanted. Without any monitor the actors are removed until a later
    * `monitors-changed` brings one back.
    */
-  private syncToPrimaryMonitor(reason: string): void {
-    const monitor = Main.layoutManager.primaryMonitor;
-    if (!monitor) {
-      console.warn(`[Zatto] HotCornerTrigger (${reason}): no primary monitor available`);
-      this.destroyActors();
-      return;
+  private syncToMonitors(reason: string): void {
+    const monitors = Main.layoutManager.monitors;
+    if (monitors.length === 0) {
+      console.warn(`[Zatto] HotCornerTrigger (${reason}): no monitor available`);
     }
+    const placements = placeHotCorners(this.corners, monitors, HOT_CORNER_SIZE);
+    const isAt = (entry: CornerActor, { monitorIndex, corner }: HotCornerPlacement) =>
+      entry.placement.monitorIndex === monitorIndex && entry.placement.corner === corner;
     for (const entry of [...this.actors]) {
-      if (!this.corners.includes(entry.corner)) {
+      if (!placements.some((placement) => isAt(entry, placement))) {
         // Untrack only after the destroy succeeded, so a throw leaves the
         // actor tracked and `disable()` tries again.
         this.destroyActor(entry);
         this.actors = this.actors.filter((a) => a !== entry);
       }
     }
-    for (const corner of this.corners) {
-      if (!this.actors.some((a) => a.corner === corner)) {
-        // Push each actor as it is created: if a later `createActor` throws,
+    for (const placement of placements) {
+      let entry = this.actors.find((a) => isAt(a, placement));
+      if (entry === undefined) {
+        // Track each actor as it is created: if a later `createActor` throws,
         // the earlier ones are already tracked and `disable()` removes them.
-        this.actors.push(this.createActor(corner));
+        entry = this.createActor(placement);
+        this.actors.push(entry);
       }
-    }
-    for (const { corner, actor } of this.actors) {
-      const rect = hotCornerRect(corner, monitor, HOT_CORNER_SIZE);
-      actor.set_position(rect.x, rect.y);
-      actor.set_size(rect.width, rect.height);
+      entry.placement = placement;
+      const { rect } = placement;
+      entry.actor.set_position(rect.x, rect.y);
+      entry.actor.set_size(rect.width, rect.height);
     }
   }
 
-  private createActor(corner: HotCorner): CornerActor {
+  private createActor(placement: HotCornerPlacement): CornerActor {
     const actor = new St.Widget({ reactive: true, opacity: 0 });
     actor.add_style_class_name('zatto-hotcorner-trigger');
     const enterHandlerId = actor.connect('enter-event', () => {
       if (this.suppressed || Main.overview.visible) {
         return Clutter.EVENT_PROPAGATE;
       }
+      if (GLib.get_monotonic_time() < this.settledAt) {
+        return Clutter.EVENT_PROPAGATE;
+      }
       this.handler?.();
       return Clutter.EVENT_PROPAGATE;
     });
     safeAddTopChrome(actor);
-    return { corner, actor, enterHandlerId };
+    return { placement, actor, enterHandlerId };
   }
 
   private destroyActors(): void {

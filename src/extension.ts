@@ -283,8 +283,9 @@ export default class ZattoExtension extends Extension {
 
 /**
  * The controller's snapshot with the trigger's active corners added as
- * `hotCorner.corners`, so a changed `hot-corners` setting shows up in the
- * Inspect endpoint. The corner set belongs to the trigger, not the
+ * `hotCorner.corners`, and the monitor corners it occupies as
+ * `hotCorner.placed`, so a changed `hot-corners` setting or monitor layout
+ * shows up in the Inspect endpoint. The corner set belongs to the trigger, not the
  * controller, hence the merge here.
  */
 function withHotCornerSet(controller: OverlayController, trigger: HotCornerTrigger): StateProvider {
@@ -293,7 +294,11 @@ function withHotCornerSet(controller: OverlayController, trigger: HotCornerTrigg
       const snapshot = controller.snapshot();
       return {
         ...snapshot,
-        hotCorner: { ...snapshot.hotCorner, corners: trigger.getCorners() },
+        hotCorner: {
+          ...snapshot.hotCorner,
+          corners: trigger.getCorners(),
+          placed: trigger.getPlacements(),
+        },
       };
     },
   };
