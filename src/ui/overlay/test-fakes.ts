@@ -295,6 +295,7 @@ export class FakeWindowMirror implements WindowMirrorPort {
       lastCycledAt: this.lastCycledAt,
       stripCount: this.stripCount,
       closeButtonOn: null,
+      monitors: [],
       windows: [],
     };
   }

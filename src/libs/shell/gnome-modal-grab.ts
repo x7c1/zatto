@@ -57,7 +57,11 @@ export class GnomeModalGrab implements ModalGrabPort {
   private confirmHandler: ((point: Point) => void) | null = null;
   private readonly scrollStepper = new ScrollStepper();
 
-  constructor(private readonly getOverlayActor: () => Clutter.Actor | null) {}
+  constructor(
+    private readonly getOverlayActor: () => Clutter.Actor | null,
+    /** Whether an actor is the overlay's bare background, where a press picks nothing. */
+    private readonly isBackground: (actor: Clutter.Actor | null) => boolean
+  ) {}
 
   onEsc(handler: () => void): void {
     this.escHandler = handler;
@@ -139,11 +143,11 @@ export class GnomeModalGrab implements ModalGrabPort {
     if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
       // A press on nothing closes the overlay: outside it (and the press
       // still reaches the dock or the top bar, which do what they do on
-      // the desktop), or on the bare shade, which the reactive dimmer
+      // the desktop), or on the bare shade, which a reactive dimmer
       // itself receives when no clone and no strip is under the pointer.
       const overlay = this.getOverlayActor();
       const target = global.stage.get_event_actor(event);
-      if (!isInside(overlay, event) || target === overlay) {
+      if (!isInside(overlay, event) || this.isBackground(target)) {
         this.emptyPressHandler?.();
       }
     }

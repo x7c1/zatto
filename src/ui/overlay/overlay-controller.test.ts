@@ -181,6 +181,44 @@ describe('OverlayController', () => {
     });
   });
 
+  describe('closeAtOnce() (the monitor layout changed)', () => {
+    it('closes an open overlay without waiting for an ease', () => {
+      const { controller, hotCorner, actor, modalGrab, windowMirror, realWindows } = setup();
+      windowMirror.deferUnmountDone = true;
+      hotCorner.fireEnter();
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(actor.isVisible()).toBe(false);
+      expect(modalGrab.isHeld()).toBe(false);
+      expect(realWindows.snapshot().hidden).toBe(false);
+      expect(windowMirror.lastActivatedAt).toBeNull();
+    });
+
+    it('lands a close still easing', () => {
+      const { controller, hotCorner, modalGrab, windowMirror, realWindows } = setup();
+      windowMirror.deferUnmountDone = true;
+      hotCorner.fireEnter();
+      modalGrab.fireEsc();
+      expect(controller.snapshot().overlay.state).toBe('closing');
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(realWindows.snapshot().hidden).toBe(false);
+    });
+
+    it('does nothing while closed', () => {
+      const { controller, windowMirror } = setup();
+
+      controller.closeAtOnce();
+
+      expect(controller.snapshot().overlay.state).toBe('closed');
+      expect(windowMirror.unmountCount).toBe(0);
+    });
+  });
+
   describe('open gate', () => {
     it('leaves the overlay closed, with nothing set up, when the gate refuses', () => {
       const openGate = { allowOpen: vi.fn(() => false) };
@@ -417,6 +455,7 @@ describe('OverlayController', () => {
           lastCycledAt: null,
           stripCount: 0,
           closeButtonOn: null,
+          monitors: [],
           windows: [],
         },
         realWindows: { hidden: false, lastRestoredAt: 1_000 },
@@ -438,6 +477,7 @@ describe('OverlayController', () => {
           lastCycledAt: null,
           stripCount: 0,
           closeButtonOn: null,
+          monitors: [],
           windows: [],
         },
         realWindows: { hidden: true, lastRestoredAt: 1_000 },

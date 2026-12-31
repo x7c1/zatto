@@ -19,7 +19,8 @@ Any of these closes it:
 - Esc;
 - re-entering a hot corner;
 - clicking on nothing: empty desktop in the depth view, or the top bar or a
-  fixed dock outside it.
+  fixed dock outside it;
+- connecting or disconnecting a monitor, or changing the display settings.
 
 Closing slides the clones back onto the windows before the real windows
 reappear.
@@ -45,6 +46,14 @@ The depth view is drawn in the work area:
 - With an auto-hide (intellihide) dock, which reserves no space, it also
   covers the dock's area, and the dock stays hidden while the depth view is
   open.
+
+## Several monitors
+
+The depth view opens on every monitor at once, whichever corner opened it,
+and closes on all of them together. Each monitor shows its own windows,
+offset by the stacking order among them. A window that spans two monitors is
+shown on the one that holds the larger part of it, and a dialog is shown on
+its parent's monitor.
 
 ## Picking a window
 
@@ -86,8 +95,8 @@ and answer it.
 ## The thumbnail strip
 
 Resting the cursor on a window shows it, and the windows overlapping it
-there, as a row of thumbnails along the bottom, frontmost first, with the
-focused one highlighted and titled.
+there, as a row of thumbnails along the bottom of that monitor, frontmost
+first, with the focused one highlighted and titled.
 
 - The strip follows the cursor from window to window and goes away over
   empty desktop. Once it is up, it changes only after the cursor rests for
