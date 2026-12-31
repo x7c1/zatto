@@ -22,10 +22,11 @@
  * A vertical scroll over the overlay is turned into scroll steps and
  * consumed, so it does not reach anything beneath; a scroll outside it
  * (top bar, dock) propagates untouched. Wheel notches arrive as `UP` /
- * `DOWN` events and touchpad (or high-resolution wheel) motion as
- * `SMOOTH` events, which a {@link ScrollStepper} quantises into steps;
- * when a touchpad gesture ends (the event carries scroll finish flags),
- * the stepper drops its remainder.
+ * `DOWN` events. `SMOOTH` events from fingers on a touchpad go through a
+ * {@link SwipeStepper}, which keeps a swipe from running through the windows;
+ * those of any other source (a high-resolution wheel) are quantised by a
+ * {@link ScrollStepper}. When a gesture ends (the event carries scroll finish
+ * flags), the stepper starts over.
  * Mutter emulates the one kind from the other, so, like gnome-shell's own
  * scroll handlers, events flagged as pointer-emulated are ignored (but
  * still consumed) to avoid counting one notch twice.
@@ -46,6 +47,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import type { Point } from '../../ui/overlay/depth-cycle.js';
 import type { ModalGrabPort, ScrollStep } from '../../ui/overlay/ports.js';
 import { type ScrollStepDirection, ScrollStepper } from './scroll-stepper.js';
+import { SwipeStepper } from './swipe-stepper.js';
 
 export class GnomeModalGrab implements ModalGrabPort {
   private grab: Clutter.Grab | null = null;
@@ -56,6 +58,7 @@ export class GnomeModalGrab implements ModalGrabPort {
   private motionHandler: ((point: Point) => void) | null = null;
   private confirmHandler: ((point: Point) => void) | null = null;
   private readonly scrollStepper = new ScrollStepper();
+  private readonly swipeStepper = new SwipeStepper();
 
   constructor(
     private readonly getOverlayActor: () => Clutter.Actor | null,
@@ -88,6 +91,7 @@ export class GnomeModalGrab implements ModalGrabPort {
       return true;
     }
     this.scrollStepper.reset();
+    this.swipeStepper.reset();
     try {
       this.grab = Main.pushModal(global.stage) as Clutter.Grab;
     } catch (e) {
@@ -178,9 +182,16 @@ export class GnomeModalGrab implements ModalGrabPort {
         break;
       case Clutter.ScrollDirection.SMOOTH: {
         const [, dy] = event.get_scroll_delta();
-        steps = this.scrollStepper.push(dy);
-        if (event.get_scroll_finish_flags() !== Clutter.ScrollFinishFlags.NONE) {
+        const finished = event.get_scroll_finish_flags() !== Clutter.ScrollFinishFlags.NONE;
+        if (event.get_scroll_source() === Clutter.ScrollSource.FINGER) {
+          const step = this.swipeStepper.push(dy, event.get_time());
+          steps = step === null ? [] : [step];
+        } else {
+          steps = this.scrollStepper.push(dy);
+        }
+        if (finished) {
           this.scrollStepper.finish();
+          this.swipeStepper.finish();
         }
         break;
       }

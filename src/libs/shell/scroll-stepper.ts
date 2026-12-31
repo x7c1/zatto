@@ -1,16 +1,15 @@
 /**
  * Turns smooth scroll deltas into whole scroll steps.
  *
- * A touchpad (and, on Wayland, a high-resolution wheel) reports scrolling
- * as `Clutter.ScrollDirection.SMOOTH` events whose vertical delta is a
+ * On Wayland, a high-resolution wheel reports scrolling as
+ * `Clutter.ScrollDirection.SMOOTH` events whose vertical delta is a
  * fraction of a wheel notch. The stepper accumulates those deltas and
- * emits one step per whole unit, so a touchpad swipe steps at about the
- * pace of a wheel. Turning the other way drops whatever was left over
+ * emits one step per whole unit. A touchpad reports the same events but
+ * needs another treatment; see `swipe-stepper.ts`. Turning the other way drops whatever was left over
  * from the previous direction, so a reversal is never eaten by the
- * remainder of the scroll before it. The end of a touchpad gesture (the
- * fingers leaving the pad) drops the remainder too, so a fraction left
- * over from one swipe cannot turn the first touch of the next one into a
- * step.
+ * remainder of the scroll before it. The end of a gesture drops the
+ * remainder too, so a fraction left over from one scroll cannot turn the
+ * start of the next one into a step.
  *
  * No `gi://` imports: this module is unit-tested under vitest.
  */
